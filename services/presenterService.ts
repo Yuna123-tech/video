@@ -100,6 +100,8 @@ export const POSE_LABELS: Record<PresenterPose, string> = {
   point: '가리키기',
   surprised: '놀람',
   happy: '기쁨',
+  thinking: '생각',
+  confident: '자신만만',
 };
 
 // Does this scene get the corner presenter?

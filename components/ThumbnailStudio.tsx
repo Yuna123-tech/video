@@ -22,6 +22,7 @@ interface Candidate {
 }
 
 const LAYOUTS: { id: ThumbnailLayout; name: string }[] = [
+  { id: 'highlight', name: '한 단어 강조' },
   { id: 'bold', name: '굵은 외곽선' },
   { id: 'box', name: '색 띠 강조' },
   { id: 'clean', name: '중앙 깔끔' },
@@ -69,7 +70,7 @@ export const ThumbnailStudio: React.FC<ThumbnailStudioProps> = ({
       baseUrl: base?.url ?? null,
       source: base?.kind ?? 'ai',
       text: metadata.thumbnailText || metadata.title || '',
-      layout: 'bold',
+      layout: 'highlight',
       highlightColor: COLORS[0],
     };
   });
@@ -151,7 +152,7 @@ export const ThumbnailStudio: React.FC<ThumbnailStudioProps> = ({
 
       {/* Hook text */}
       <div>
-        <label className="text-[11px] text-gray-500 mb-1 block">썸네일 문구 (줄바꿈으로 줄 나누기 · 제목과 다른 짧은 후킹 문구 추천)</label>
+        <label className="text-[11px] text-gray-500 mb-1 block">썸네일 문구 (줄바꿈으로 줄 나누기 · *별표*로 감싼 단어는 노란 박스로 강조)</label>
         <textarea
           value={design.text}
           onChange={(e) => setDesign(d => ({ ...d, text: e.target.value }))}

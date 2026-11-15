@@ -93,7 +93,9 @@ export const composeThumbnail = async (
     drawCover(ctx, img, 0, 0, width, height, focus?.x, focus?.y);
   }
 
-  const text = design.text.trim();
+  // *word* marks the highlighted word; only the 'highlight' layout boxes it, the others just drop the marks
+  const rawText = design.text.trim();
+  const text = rawText.replace(/\*/g, '');
   if (!text) return canvas.toDataURL('image/jpeg', 0.92);
 
   const isTall = height > width;
@@ -101,7 +103,9 @@ export const composeThumbnail = async (
   ctx.lineJoin = 'round';
   ctx.textBaseline = 'top';
 
-  if (design.layout === 'bold') {
+  if (design.layout === 'highlight') {
+    drawHighlightLayout(ctx, rawText, width, height, design.highlightColor);
+  } else if (design.layout === 'bold') {
     // Dark gradient from the bottom, huge outlined text bottom-left
     const g = ctx.createLinearGradient(0, height * 0.35, 0, height);
     g.addColorStop(0, 'rgba(0,0,0,0)');
@@ -169,6 +173,78 @@ export const composeThumbnail = async (
   }
 
   return canvas.toDataURL('image/jpeg', 0.92);
+};
+
+const parseSegments = (line: string) =>
+  line.split(/(\*[^*]+\*)/).filter(Boolean).map(part =>
+    part.length > 2 && part.startsWith('*') && part.endsWith('*')
+      ? { text: part.slice(1, -1), em: true }
+      : { text: part.replace(/\*/g, ''), em: false });
+
+// Big white lines top-left / bottom-left with one word on a colored box (classic Korean YouTube thumbnail)
+const drawHighlightLayout = (ctx: CanvasRenderingContext2D, rawText: string, width: number, height: number, color: string) => {
+  const isTall = height > width;
+  const pad = width * 0.045;
+  const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
+
+  // Darken top and bottom so white text always reads
+  const top = ctx.createLinearGradient(0, 0, 0, height * 0.45);
+  top.addColorStop(0, 'rgba(0,0,0,0.75)');
+  top.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = top;
+  ctx.fillRect(0, 0, width, height * 0.45);
+  const bottom = ctx.createLinearGradient(0, height * 0.55, 0, height);
+  bottom.addColorStop(0, 'rgba(0,0,0,0)');
+  bottom.addColorStop(1, 'rgba(0,0,0,0.8)');
+  ctx.fillStyle = bottom;
+  ctx.fillRect(0, height * 0.55, width, height * 0.45);
+
+  const boxPad = (size: number) => size * 0.12;
+  const lineWidth = (line: string, size: number) => {
+    ctx.font = `${size}px ${THUMB_FONT}`;
+    return parseSegments(line).reduce((w, seg) => w + ctx.measureText(seg.text).width + (seg.em ? boxPad(size) * 2 : 0), 0);
+  };
+  let size = height * (isTall ? 0.085 : 0.17);
+  while (size > 24 && (lines.some(l => lineWidth(l, size) > width - pad * 2) || lines.length * size * 1.2 > height * 0.85)) size -= 4;
+
+  // Two lines: first at the top, second at the bottom; otherwise stack from the top
+  const ys = lines.length === 2
+    ? [pad * 0.8, height - pad * 0.8 - size * 1.08]
+    : lines.length === 1
+    ? [height - pad * 0.8 - size * 1.08]
+    : lines.map((_, i) => pad * 0.8 + i * size * 1.2);
+
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  ctx.lineJoin = 'round';
+  lines.forEach((line, i) => {
+    let x = pad;
+    const y = ys[i];
+    ctx.font = `${size}px ${THUMB_FONT}`;
+    parseSegments(line).forEach(seg => {
+      const w = ctx.measureText(seg.text).width;
+      if (seg.em) {
+        const bp = boxPad(size);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.roundRect(x, y - size * 0.04, w + bp * 2, size * 1.12, size * 0.08);
+        ctx.fill();
+        ctx.fillStyle = '#111111';
+        ctx.fillText(seg.text, x + bp, y + size * 0.02);
+        x += w + bp * 2;
+      } else {
+        ctx.shadowColor = 'rgba(0,0,0,0.7)';
+        ctx.shadowBlur = size * 0.2;
+        ctx.lineWidth = size * 0.08;
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        ctx.strokeText(seg.text, x, y + size * 0.02);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(seg.text, x, y + size * 0.02);
+        x += w;
+      }
+    });
+  });
 };
 
 export const downloadDataUrl = (dataUrl: string, filename: string) => {

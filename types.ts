@@ -43,6 +43,26 @@ export interface Scene {
   focusX?: number; // 0..1 horizontal position of the main subject (for cropping/zoom)
   focusY?: number; // 0..1 vertical position of the main subject
   pose?: PresenterPose; // Presenter character's pose for this scene
+  card?: SceneCard; // Explainer style: the on-screen card for this scene
+  chapter?: number; // Index into VideoMetadata.chapters
+  illustration?: boolean; // Explainer style: this card needs an AI illustration (visualPrompt)
+}
+
+// 'explainer' = clean background, presenter + animated explanation cards (motion-graphics style)
+// 'cinematic' = full-screen AI images / photos with the presenter in the corner
+export type VideoStyle = 'explainer' | 'cinematic';
+
+export type CardLayout = 'title' | 'compare' | 'list' | 'stat' | 'quote' | 'image';
+
+export interface SceneCard {
+  layout: CardLayout;
+  headline?: string; // Short keyword title
+  items?: string[]; // compare: 2-3 labels, list: up to 4 points
+  marks?: ('o' | 'x' | '')[]; // compare: stamp on each item
+  icon?: string; // One emoji
+  stat?: string; // Big number, e.g. "30%"
+  statLabel?: string;
+  source?: string; // Citation shown under the card (only if the script names one)
 }
 
 // How the narrator character appears:
@@ -51,7 +71,7 @@ export interface Scene {
 // none     = no character on screen
 export type CharacterPresence = 'overlay' | 'in_scene' | 'none';
 
-export type PresenterPose = 'explain' | 'point' | 'surprised' | 'happy';
+export type PresenterPose = 'explain' | 'point' | 'surprised' | 'happy' | 'thinking' | 'confident';
 
 export interface PresenterAsset {
   base: string; // Main image (also used as the 'explain' pose and as reference for consistency)
@@ -59,6 +79,7 @@ export interface PresenterAsset {
   isCutout: boolean; // Transparent background; otherwise shown inside a framed card
   source: 'ai' | 'upload';
   signature: string; // Character settings it was generated from (AI only)
+  framing?: 'full' | 'waist'; // Full body stands on the floor in explainer scenes
 }
 
 export interface PresenterSettings {
@@ -69,7 +90,7 @@ export interface PresenterSettings {
 
 export type PhotoPlacement = 'auto' | 'ordered';
 
-export type ThumbnailLayout = 'bold' | 'box' | 'clean';
+export type ThumbnailLayout = 'highlight' | 'bold' | 'box' | 'clean';
 
 export type ThumbnailSourceKind = 'ai' | 'scene' | 'photo' | 'photo_ai';
 
@@ -108,6 +129,8 @@ export interface VideoMetadata {
   thumbnailUrl?: string;
   thumbnailText?: string; // Short 2-line hook for the thumbnail (not the title)
   thumbnailPhotoIndex?: number; // Best user photo for the thumbnail, if any
+  chapters?: string[]; // Short chapter names (YouTube chapters + on-screen progress)
+  seriesLabel?: string; // Short topic badge shown top-left in explainer videos
 }
 
 export interface ScriptAnalysisResult {
@@ -129,6 +152,7 @@ export interface VideoConfig {
   isVideoMode: boolean;
   styleReferenceImage: string | null;
   presenter: PresenterSettings;
+  videoStyle: VideoStyle;
   subtitleMode: SubtitleMode; // 'dual' | 'en' | 'ko' | 'none'
 }
 

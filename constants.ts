@@ -2,6 +2,13 @@ import { CharacterProfile, AspectRatio } from './types';
 
 export const CHARACTERS: CharacterProfile[] = [
   {
+    id: 'chibi',
+    name: '귀여운 SD 캐릭터 (설명 영상 추천)',
+    stylePrompt: 'Cute chibi (super-deformed) character, about 2.5 heads tall with a big head, Korean webtoon style, clean bold outlines, soft flat cel shading, friendly expressive face',
+    description: '머리가 크고 귀여운 2D SD 캐릭터. 설명 카드 영상에 잘 어울립니다.',
+    avatar: 'https://picsum.photos/id/1062/200/200'
+  },
+  {
     id: 'webtoon_style',
     name: '인기 웹툰 스타일 (2D)',
     stylePrompt: 'High quality Korean webtoon style character. 2D illustration, cel shaded, hand-drawn feel. Anime style.',

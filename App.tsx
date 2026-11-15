@@ -1,13 +1,14 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { VideoConfig, Scene, GenerationStatus, AspectRatio, GenerationProgress, VideoMetadata, GenerationMode, SubtitleMode, NarrationSettings, PresenterAsset, PresenterPose, PresenterSettings } from './types';
 import { CHARACTERS, LANGUAGES, VOICES, ASPECT_RATIOS, NARRATION_STYLES, PAUSE_OPTIONS } from './constants';
-import { analyzeScriptAndBreakdown, analyzeImagesAndCreateScript, generateSceneImage, generateSceneAudio, generateSceneVideo, generateThumbnailImage, generatePresenterImage, generatePresenterPose } from './services/geminiService';
-import { renderAndDownloadVideo, downloadSrtFile } from './services/recorderService';
+import { analyzeScriptAndBreakdown, analyzeImagesAndCreateScript, generateSceneImage, generateSceneAudio, generateSceneVideo, generateThumbnailImage, generatePresenterImage, generatePresenterPose, generateCardIllustration, presenterFraming } from './services/geminiService';
+import { renderAndDownloadVideo, downloadSrtFile, buildChapterTimestamps } from './services/recorderService';
 import { downscaleDataUrl } from './services/imageUtils';
 import { PhotoManager, readPhotoFiles } from './components/PhotoManager';
 import { ThumbnailStudio } from './components/ThumbnailStudio';
 import { PresenterPanel } from './components/PresenterPanel';
 import { ApiUsagePanel } from './components/ApiUsagePanel';
+import { SceneCardEditor } from './components/SceneCardEditor';
 import { BudgetError, CALL_LABELS, CallKind, getBudgetSettings, remainingCalls, subscribeBudget } from './services/budgetService';
 import { preparePresenterImage, presenterSignature, loadPresenterSettings, savePresenterSettings, flattenImage, POSE_LABELS } from './services/presenterService';
 import { VideoPlayer } from './components/VideoPlayer';
@@ -56,6 +57,7 @@ export default function App() {
     isVideoMode: false,
     styleReferenceImage: null,
     presenter: loadPresenterSettings(),
+    videoStyle: (() => { try { return localStorage.getItem('videoStyle') === 'cinematic' ? 'cinematic' : 'explainer'; } catch { return 'explainer'; } })(),
     subtitleMode: 'dual' // Default to dual subtitles for YouTube reach
   });
 
@@ -142,6 +144,21 @@ export default function App() {
       savePresenterSettings(config.presenter);
   }, [config.presenter]);
 
+  useEffect(() => {
+      try { localStorage.setItem('videoStyle', config.videoStyle); } catch { /* storage unavailable */ }
+  }, [config.videoStyle]);
+
+  const isExplainer = config.videoStyle === 'explainer';
+
+  // Which scenes still need an AI picture: explainer cards only when asked for one, cinematic every non-photo scene
+  const needsAiImage = (sc: Scene) => isExplainer
+      ? !!sc.illustration && !sc.imageUrl && sc.photoIndex === undefined
+      : config.mode === 'text_to_video' && !sc.imageUrl && !sc.videoUrl;
+
+  const makeSceneImage = (sc: Scene, characterRef: string | null) => isExplainer
+      ? generateCardIllustration(sc.visualPrompt || sc.card?.headline || sc.text, config.styleReferenceImage)
+      : generateSceneImage(sc.visualPrompt, config.aspectRatio, config.styleReferenceImage, characterRef);
+
   const updatePresenter = (patch: Partial<PresenterSettings>) =>
       setConfig(prev => ({ ...prev, presenter: { ...prev.presenter, ...patch } }));
 
@@ -154,7 +171,7 @@ export default function App() {
       try {
           const raw = await generatePresenterImage(selectedCharacter, config.customCharacterDescription, config.styleReferenceImage);
           const { url, isCutout } = await preparePresenterImage(raw);
-          const asset: PresenterAsset = { base: url, poses: {}, isCutout, source: 'ai', signature: currentPresenterSignature };
+          const asset: PresenterAsset = { base: url, poses: {}, isCutout, source: 'ai', signature: currentPresenterSignature, framing: presenterFraming(selectedCharacter) };
           updatePresenter({ asset });
           return asset;
       } finally {
@@ -172,7 +189,8 @@ export default function App() {
               reader.readAsDataURL(file);
           });
           const { url, isCutout } = await preparePresenterImage(dataUrl);
-          updatePresenter({ asset: { base: url, poses: {}, isCutout, source: 'upload', signature: '' } });
+          // Uploaded mascots are usually full-body; they stand on the floor in explainer scenes
+          updatePresenter({ asset: { base: url, poses: {}, isCutout, source: 'upload', signature: '', framing: 'full' } });
       } catch (e: any) {
           alert(`캐릭터 이미지를 열 수 없습니다: ${e.message || e}`);
       } finally {
@@ -188,7 +206,7 @@ export default function App() {
       for (const pose of missing) {
           setPresenterBusy(`포즈 만드는 중: ${POSE_LABELS[pose]}`);
           try {
-              const { url, isCutout } = await preparePresenterImage(await generatePresenterPose(reference, pose));
+              const { url, isCutout } = await preparePresenterImage(await generatePresenterPose(reference, pose, asset.framing || 'waist'));
               // A pose whose background couldn't be removed would look different from the base; skip it
               if (isCutout !== asset.isCutout) continue;
               setConfig(prev => prev.presenter.asset?.base === asset.base
@@ -373,7 +391,8 @@ export default function App() {
               config.aspectRatio,
               presence,
               config.presenter.position,
-              analysisPhotos
+              analysisPhotos,
+              config.videoStyle
           );
           brokenDownScenes = result.scenes;
           generatedMetadata = result.metadata;
@@ -390,7 +409,8 @@ export default function App() {
               config.aspectRatio,
               config.photoPlacement,
               config.customCharacterDescription,
-              presence
+              presence,
+              config.videoStyle
           );
           brokenDownScenes = result.scenes;
           generatedMetadata = result.metadata;
@@ -402,12 +422,12 @@ export default function App() {
       );
 
       // Now the exact number of media calls is known — check it against today's remaining budget
-      const aiScenes = config.mode === 'text_to_video' ? brokenDownScenes.filter(sc => sc.photoIndex === undefined).length : 0;
+      const aiScenes = brokenDownScenes.filter(needsAiImage).length;
       const wantsAiThumbnail = config.mode === 'text_to_video' && !budget.savingMode;
       const proceed = confirmWithinBudget({
           image: aiScenes + (wantsAiThumbnail ? 1 : 0),
           tts: brokenDownScenes.length,
-          video: config.isVideoMode && !budget.savingMode ? aiScenes : 0,
+          video: config.isVideoMode && !isExplainer && !budget.savingMode ? aiScenes : 0,
       }, '이번 영상');
       if (!proceed) {
           setScenes(brokenDownScenes);
@@ -421,7 +441,7 @@ export default function App() {
 
       const presenterAsset = await presenterTask;
       // Reference image so the character drawn inside AI scenes matches the presenter
-      const characterRef = presence === 'in_scene' && presenterAsset ? await flattenImage(presenterAsset.base, '#FFFFFF') : null;
+      const characterRef = presence === 'in_scene' && !isExplainer && presenterAsset ? await flattenImage(presenterAsset.base, '#FFFFFF') : null;
 
       setGenerationId(id => id + 1);
       setScenes(brokenDownScenes);
@@ -449,16 +469,16 @@ export default function App() {
       const step = (message: string) => setProgress({ total: totalSteps, current: completedSteps, message });
 
       const visualsTask = async () => {
-        if (config.mode !== 'text_to_video') {
-          completedSteps += brokenDownScenes.length;
-          return;
-        }
         for (let i = 0; i < brokenDownScenes.length; i++) {
           const scene = brokenDownScenes[i];
-          let visualGenerated = !!scene.imageUrl; // The user's photo was placed here
+          if (!needsAiImage(scene)) {
+            completedSteps++;
+            continue;
+          }
+          let visualGenerated = false;
 
-          // Attempt Video Generation (Veo) — off in saving mode (most expensive call)
-          if (config.isVideoMode && !budget.savingMode && !visualGenerated) {
+          // Attempt Video Generation (Veo) — cinematic only, off in saving mode (most expensive call)
+          if (config.isVideoMode && !isExplainer && !budget.savingMode) {
             step(`장면 ${i+1}: AI 영상 생성 중 (Veo)...`);
             try {
               const videoUrl = await generateSceneVideo(scene.visualPrompt, config.aspectRatio);
@@ -473,9 +493,9 @@ export default function App() {
 
           // Fallback to Image Generation if Veo failed or mode is Image
           if (!visualGenerated) {
-            step(config.isVideoMode ? `장면 ${i+1}: 영상 생성 실패 -> 이미지로 대체 중...` : `장면 ${i+1}: AI 이미지 생성 중...`);
+            step(isExplainer ? `장면 ${i+1}: 카드 그림 그리는 중...` : config.isVideoMode ? `장면 ${i+1}: 영상 생성 실패 -> 이미지로 대체 중...` : `장면 ${i+1}: AI 이미지 생성 중...`);
             if (i > 0) await delay(1000); // Slight delay for rate limits
-            const imageUrl = await generateSceneImage(scene.visualPrompt, config.aspectRatio, config.styleReferenceImage, characterRef);
+            const imageUrl = await makeSceneImage(scene, characterRef);
             patchScene(i, { imageUrl });
           }
           completedSteps++;
@@ -523,7 +543,7 @@ export default function App() {
   };
 
   // Resume after a budget stop: only scenes still missing an image or narration are generated
-  const missingImages = config.mode === 'text_to_video' ? scenes.filter(sc => !sc.imageUrl && !sc.videoUrl).length : 0;
+  const missingImages = scenes.filter(needsAiImage).length;
   const missingAudio = scenes.filter(sc => !sc.audioUrl).length;
 
   const handleFillMissing = async () => {
@@ -531,14 +551,14 @@ export default function App() {
       setIsRegeneratingAll(true);
       setBudgetNotice(null);
       const asset = config.presenter.asset;
-      const characterRef = config.presenter.presence === 'in_scene' && asset ? await flattenImage(asset.base, '#FFFFFF') : null;
+      const characterRef = config.presenter.presence === 'in_scene' && !isExplainer && asset ? await flattenImage(asset.base, '#FFFFFF') : null;
       try {
           for (let i = 0; i < scenes.length; i++) {
               const sc = scenes[i];
-              if (config.mode === 'text_to_video' && !sc.imageUrl && !sc.videoUrl) {
+              if (needsAiImage(sc)) {
                   setBusyScenes(prev => ({ ...prev, [`image-${i}`]: true }));
                   try {
-                      patchScene(i, { imageUrl: await generateSceneImage(sc.visualPrompt, config.aspectRatio, config.styleReferenceImage, characterRef) });
+                      patchScene(i, { imageUrl: await makeSceneImage(sc, characterRef) });
                   } finally {
                       setBusyScenes(prev => ({ ...prev, [`image-${i}`]: false }));
                   }
@@ -565,13 +585,11 @@ export default function App() {
       setRenderProgress(0);
       try {
           await renderAndDownloadVideo(
-            scenes, 
-            config.aspectRatio, 
+            scenes,
+            renderOptions,
             (pct) => setRenderProgress(pct),
-            config.subtitleMode,
             config.bgm,
-            safeFileTitle(),
-            config.presenter
+            safeFileTitle()
           );
       } catch (e) {
           console.error(e);
@@ -580,6 +598,17 @@ export default function App() {
           setIsRendering(false);
       }
   };
+
+  const renderOptions = {
+      aspectRatio: config.aspectRatio,
+      subtitleMode: config.subtitleMode,
+      videoStyle: config.videoStyle,
+      presenter: config.presenter,
+      chapters: metadata?.chapters,
+      seriesLabel: metadata?.seriesLabel,
+  };
+
+  const chapterInfo = metadata ? buildChapterTimestamps(scenes, metadata.chapters, config.aspectRatio) : null;
 
   const safeFileTitle = () =>
     (editableTitle || 'youtube_video').replace(/[^\w\s가-힣]/gi, '').trim().replace(/\s+/g, '_') || 'youtube_video';
@@ -629,9 +658,9 @@ export default function App() {
   const handleRegenerateImage = (index: number) =>
     runSceneTask(`image-${index}`, async () => {
       const asset = config.presenter.asset;
-      const characterRef = config.presenter.presence === 'in_scene' && asset ? await flattenImage(asset.base, '#FFFFFF') : null;
-      const imageUrl = await generateSceneImage(scenes[index].visualPrompt, config.aspectRatio, config.styleReferenceImage, characterRef);
-      patchScene(index, { imageUrl, videoUrl: undefined, photoIndex: undefined, focusX: undefined, focusY: undefined });
+      const characterRef = config.presenter.presence === 'in_scene' && !isExplainer && asset ? await flattenImage(asset.base, '#FFFFFF') : null;
+      const imageUrl = await makeSceneImage(scenes[index], characterRef);
+      patchScene(index, { imageUrl, videoUrl: undefined, photoIndex: undefined, focusX: undefined, focusY: undefined, illustration: isExplainer ? true : undefined });
     });
 
   // Re-voice every scene (e.g. after changing voice/style) or only the edited ones
@@ -721,6 +750,31 @@ export default function App() {
                 </div>
             </div>
 
+            {/* Video style */}
+            <div>
+                <label className="block text-sm font-medium text-gray-400 mb-2">영상 스타일</label>
+                <div className="grid grid-cols-2 gap-2">
+                    {([
+                        ['explainer', '설명 카드형', '깔끔한 배경 + 캐릭터 + 움직이는 설명 카드. 지식·정보 영상에 추천, 이미지 호출이 적음'],
+                        ['cinematic', '이미지 풀화면형', '장면마다 AI 그림·사진을 화면 가득. 스토리·브이로그에 어울림'],
+                    ] as const).map(([id, title, desc]) => (
+                        <button
+                            key={id}
+                            type="button"
+                            onClick={() => setConfig(prev => ({ ...prev, videoStyle: id }))}
+                            className={`p-2.5 rounded-xl border text-left transition-all ${
+                                config.videoStyle === id
+                                ? 'bg-primary-600/20 border-primary-500 text-white ring-1 ring-primary-500/50'
+                                : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:bg-gray-750'
+                            }`}
+                        >
+                            <div className="text-xs font-bold text-white">{title}</div>
+                            <div className="text-[10px] text-gray-400 mt-1 leading-snug">{desc}</div>
+                        </button>
+                    ))}
+                </div>
+            </div>
+
             {/* Subtitle Configuration for YouTube */}
             <div>
                 <label className="block text-sm font-medium text-gray-400 mb-2 flex items-center justify-between">
@@ -805,7 +859,7 @@ export default function App() {
                  </button>
             </div>
 
-            {config.mode === 'text_to_video' && (
+            {config.mode === 'text_to_video' && !isExplainer && (
                 <div className="bg-gray-800 p-1 rounded-lg flex border border-gray-700">
                     <button
                         onClick={() => setConfig({...config, isVideoMode: false})}
@@ -1244,6 +1298,9 @@ export default function App() {
                             bgmUrl={config.bgm.url}
                             bgmVolume={config.bgm.volume}
                             presenter={config.presenter}
+                            videoStyle={config.videoStyle}
+                            chapters={metadata?.chapters}
+                            seriesLabel={metadata?.seriesLabel}
                         />
 
                         {/* Budget stop notice & resume */}
@@ -1365,6 +1422,25 @@ export default function App() {
                                         </div>
                                     </div>
 
+                                    {/* YouTube chapters from real narration timing */}
+                                    {chapterInfo && (
+                                        <div className="space-y-2">
+                                            <div className="flex items-center justify-between">
+                                                <label className="text-xs text-gray-400 font-semibold">유튜브 챕터 (설명란에 붙여넣기)</label>
+                                                <button
+                                                    onClick={() => navigator.clipboard.writeText(chapterInfo.text)}
+                                                    className="text-[11px] text-primary-400 hover:text-primary-300 flex items-center gap-1 transition"
+                                                >
+                                                    <Copy size={12} /> 챕터 복사
+                                                </button>
+                                            </div>
+                                            <pre className="bg-black/50 p-3 rounded-xl border border-gray-800 text-xs text-gray-300 whitespace-pre-wrap font-mono">{chapterInfo.text}</pre>
+                                            {!chapterInfo.valid && (
+                                                <p className="text-[10px] text-amber-300/80">유튜브는 챕터가 3개 이상이고 각각 10초 이상일 때만 챕터로 표시합니다. 영상이 짧으면 표시되지 않을 수 있어요.</p>
+                                            )}
+                                        </div>
+                                    )}
+
                                     {/* Description & Tags */}
                                     {metadata.description && (
                                         <div className="space-y-2">
@@ -1480,12 +1556,14 @@ export default function App() {
                                             >
                                                 {scene.imageUrl
                                                     ? <img src={scene.imageUrl} className="w-full h-full object-cover" />
-                                                    : <Loader2 size={14} className="animate-spin text-gray-600 m-auto" />}
+                                                    : needsAiImage(scene) || !isExplainer
+                                                    ? <Loader2 size={14} className="animate-spin text-gray-600 m-auto" />
+                                                    : <span className="text-xl m-auto">{scene.card?.icon || '🗂️'}</span>}
                                                 <span className="absolute inset-0 bg-black/60 text-[9px] text-white items-center justify-center hidden group-enabled:group-hover:flex">바꾸기</span>
                                             </button>
                                             <div className="min-w-0 space-y-1">
                                                 <span className={`inline-block text-[9px] px-1.5 py-0.5 rounded ${scene.photoIndex !== undefined ? 'bg-emerald-900/50 text-emerald-300 border border-emerald-500/30' : 'bg-gray-800 text-gray-400 border border-gray-700'}`}>
-                                                    {scene.photoIndex !== undefined ? '📷 내 사진' : scene.videoUrl ? '🎬 AI 영상' : '✨ AI 이미지'}
+                                                    {scene.photoIndex !== undefined ? '📷 내 사진' : scene.videoUrl ? '🎬 AI 영상' : isExplainer && !scene.illustration ? '🗂️ 설명 카드' : isExplainer ? '✨ 카드 그림' : '✨ AI 이미지'}
                                                 </span>
                                                 {config.presenter.presence !== 'none' && (
                                                     <select
@@ -1550,6 +1628,14 @@ export default function App() {
                                                 className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2 text-xs text-white focus:border-primary-500 focus:outline-none resize-none leading-relaxed"
                                             />
                                         </div>
+
+                                        {isExplainer && (
+                                            <SceneCardEditor
+                                                card={scene.card}
+                                                hasPicture={!!scene.imageUrl}
+                                                onChange={(card) => patchScene(idx, { card })}
+                                            />
+                                        )}
 
                                         {/* Spoken form used by TTS (pronunciation fixes) */}
                                         <div className="space-y-1">

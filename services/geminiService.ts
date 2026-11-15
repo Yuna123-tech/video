@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type, Modality } from "@google/genai";
-import { CharacterProfile, AspectRatio, ScriptAnalysisResult, NarrationSettings, PhotoPlacement, CharacterPresence, PresenterPose } from "../types";
+import { CharacterProfile, AspectRatio, ScriptAnalysisResult, NarrationSettings, PhotoPlacement, CharacterPresence, PresenterPose, VideoStyle, SceneCard, CardLayout } from "../types";
 import { dataUrlToInlineData } from "./imageUtils";
 import { CallKind, getBudgetSettings, checkBudget, recordCall, markExhausted, isHardQuotaError, isRateLimitError, BudgetError } from "./budgetService";
 import { NARRATION_STYLES, SPEED_DIRECTIONS, TTS_MODELS } from "../constants";
@@ -176,6 +176,7 @@ const METADATA_INSTRUCTIONS = `
       - tags: Array of 5-8 relevant SEO keywords (Korean and English)
       - thumbnailText: The big text printed ON the thumbnail. NOT the title — a short curiosity hook in 2 lines separated by "\\n",
         each line at most ~9 Korean characters (e.g. "월급 300만원\\n이렇게 썼더니", "아무도 몰랐던\\n진짜 이유"). No emoji, no quotes.
+        Wrap the ONE most important word in asterisks so it gets a yellow highlight box (e.g. "이 안경 쓰면\\n*답*이 보입니다").
       - thumbnailPrompt: English prompt for the thumbnail BACKGROUND image: one clear subject with strong emotion or a striking object,
         high contrast, vibrant colors, cinematic lighting, with clean empty space on one side for big title text. NO text or letters in the image.`;
 
@@ -192,6 +193,8 @@ const parseJson = (text: string | undefined) =>
   JSON.parse((text || "{}").replace(/^```json\s*/, "").replace(/\s*```$/, ""));
 
 const parseMetadata = (data: any, photoCount: number) => ({
+  chapters: Array.isArray(data.chapters) ? data.chapters.map((c: any) => String(c).trim()).filter(Boolean).slice(0, 6) : undefined,
+  seriesLabel: typeof data.seriesLabel === 'string' ? data.seriesLabel.trim().slice(0, 14) : undefined,
   title: data.title,
   titleEn: data.titleEn || data.title,
   description: data.description || "",
@@ -230,7 +233,73 @@ const NARRATION_RULES = (language: string, isKorean: boolean) => `
     - English Subtitle ('textEn'): Provide an accurate, natural, fluent English subtitle for EVERY scene, perfectly suited for YouTube international viewers and dual-subtitle overlays.
     - Language for narration: ${language} ${isKorean ? "(text must be Korean)" : ""}`;
 
-const POSES: PresenterPose[] = ['explain', 'point', 'surprised', 'happy'];
+const POSES: PresenterPose[] = ['explain', 'point', 'surprised', 'happy', 'thinking', 'confident'];
+const CARD_LAYOUTS: CardLayout[] = ['title', 'compare', 'list', 'stat', 'quote', 'image'];
+
+// --- Explainer (motion-graphics) style: each scene is an animated card next to the presenter ---
+const EXPLAINER_RULES = (hasPhotos: boolean) => `
+    🧩 CRITICAL DIRECTIVE: EXPLAINER CARD VIDEO (clean motion-graphics style)
+    The screen is a clean light background: the presenter character stands on one side, and an animated explanation card appears on the other side.
+    Design ONE card per scene that makes the narration instantly understandable at a glance. Keep card text SHORT — the narration does the talking.
+    - card.layout, pick what fits the sentence:
+        "title"   : a key fact/topic. headline (≤ 16 chars, e.g. "정보처리기사 · 2026년 5월") + icon (ONE emoji) or an illustration.
+        "compare" : 2-3 things side by side. items = labels (≤ 6 chars each, e.g. ["자격증","수능"]); marks = "o" / "x" / "none" per item
+                    when the sentence judges them (allowed/forbidden, true/false), else "none". headline optional.
+        "list"    : steps or reasons. headline + items (2-4 points, ≤ 14 chars each). Items appear one by one as they are spoken.
+        "stat"    : a number that matters. stat (e.g. "30%", "1,200명", "3배") + statLabel (≤ 14 chars) + icon.
+        "quote"   : a rule, a question, or someone's words. headline = the quote (≤ 28 chars).
+        "image"   : when a picture explains better than words${hasPhotos ? ' (always for scenes that use a user photo)' : ''}. headline = short caption.
+      Vary layouts across the video; do not use the same layout more than 3 times in a row.
+    - card.source: ONLY when the user's script explicitly names a source (e.g. "MBC 보도에 따르면"). Format "출처: <source>". NEVER invent sources.
+    - illustration: true only when the card needs a drawn picture ("image" layout, or a "title" card about a concrete object). Use it sparingly
+      (about 1 in 3 scenes); emoji icons are preferred otherwise. When true, visualPrompt describes ONE simple object or tiny scene in English.
+      The presenter character must NOT appear in illustrations.
+    - chapters (top-level): 3-5 very short chapter names in story order (≤ 6 chars each, e.g. ["무엇이","왜 문제","어떻게","남은 질문"]).
+      Each scene's 'chapter' is the index of its chapter; chapters must be in order and each must cover at least 2 scenes.
+    - seriesLabel (top-level): a tiny topic badge for the top-left corner (≤ 10 chars, e.g. "AI 안경 커닝").`;
+
+const EXPLAINER_SCENE_SCHEMA = {
+  card: {
+    type: Type.OBJECT,
+    properties: {
+      layout: { type: Type.STRING, enum: CARD_LAYOUTS },
+      headline: { type: Type.STRING },
+      items: { type: Type.ARRAY, items: { type: Type.STRING } },
+      marks: { type: Type.ARRAY, items: { type: Type.STRING, enum: ['o', 'x', 'none'] } },
+      icon: { type: Type.STRING },
+      stat: { type: Type.STRING },
+      statLabel: { type: Type.STRING },
+      source: { type: Type.STRING },
+    },
+    required: ['layout'],
+  },
+  chapter: { type: Type.INTEGER },
+  illustration: { type: Type.BOOLEAN },
+};
+
+const EXPLAINER_METADATA_SCHEMA = {
+  chapters: { type: Type.ARRAY, items: { type: Type.STRING } },
+  seriesLabel: { type: Type.STRING },
+};
+
+const short = (v: any, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+
+const parseCard = (raw: any, forceImage: boolean): SceneCard | undefined => {
+  if (!raw && !forceImage) return undefined;
+  const layout: CardLayout = forceImage ? 'image' : CARD_LAYOUTS.includes(raw?.layout) ? raw.layout : 'title';
+  const items = Array.isArray(raw?.items) ? raw.items.map((i: any) => short(i, 20)).filter(Boolean).slice(0, 4) as string[] : undefined;
+  const marks = Array.isArray(raw?.marks) ? raw.marks.map((m: any) => (m === 'o' || m === 'x' ? m : '')) : undefined;
+  return {
+    layout,
+    headline: short(raw?.headline, 32),
+    items: items?.length ? items : undefined,
+    marks,
+    icon: short(raw?.icon, 4),
+    stat: short(raw?.stat, 10),
+    statLabel: short(raw?.statLabel, 20),
+    source: short(raw?.source, 30),
+  };
+};
 
 const characterDetails = (character: CharacterProfile, description: string) =>
   description.trim()
@@ -246,7 +315,30 @@ const PRESENTER_RULES = (charDetails: string, presence: CharacterPresence) => pr
     - Still no greetings or self-introductions; start explaining immediately.
     - For each scene choose 'pose' for the character:
       "explain" (default, calmly explaining), "point" (introducing/pointing at something shown), "surprised" (shocking fact or twist), "happy" (good news, tip, conclusion).
-      Vary poses naturally; use "explain" for most scenes.`;
+      "thinking" (pondering a question, hand on chin), "confident" (hands on hips, stating a firm point).
+      Vary poses naturally to match each sentence's mood; "explain" is the default but do not overuse it.`;
+
+const explainerFields = (item: any, hasPhoto: boolean) => {
+  const card = parseCard(item.card, hasPhoto);
+  return {
+    card,
+    chapter: Number.isInteger(item.chapter) ? item.chapter : undefined,
+    // A photo is the picture; otherwise draw one only when asked (or when the layout is a picture card)
+    illustration: !hasPhoto && (item.illustration === true || card?.layout === 'image'),
+  };
+};
+
+// Chapters must run forward without gaps; fill missing indexes from the previous scene
+const normalizeChapters = <T extends { chapter?: number }>(scenes: T[], chapters: any): T[] => {
+  const count = Array.isArray(chapters) ? chapters.length : 0;
+  if (!count) return scenes.map(sc => ({ ...sc, chapter: undefined }));
+  let current = 0;
+  return scenes.map(sc => {
+    const c = sc.chapter;
+    if (Number.isInteger(c) && c! >= current && c! < count) current = c!;
+    return { ...sc, chapter: current };
+  });
+};
 
 /**
  * MODE 1: Analyze Script and Break Down into Scenes.
@@ -263,14 +355,19 @@ const analyzeScriptUncached = async (
   aspectRatio: string,
   presence: CharacterPresence,
   presenterPosition: 'left' | 'right',
-  photos: string[] = [] // Downscaled user photos for vision analysis
+  photos: string[] = [], // Downscaled user photos for vision analysis
+  videoStyle: VideoStyle = 'cinematic'
 ): Promise<ScriptAnalysisResult> => {
   const ai = getClient();
+  const isExplainer = videoStyle === 'explainer';
   const isKorean = language.includes('ko') || language.includes('Korean');
   const isShortForm = aspectRatio === AspectRatio.Shorts || aspectRatio === AspectRatio.Square;
   const charDetails = characterDetails(character, customCharacterDescription);
 
-  const characterInstruction = presence === 'in_scene'
+  const characterInstruction = isExplainer
+      ? `- **EXPLAINER VISUALS**: The presenter character is composited separately; visualPrompt is only used for card illustrations (see the explainer directive).
+         Illustration style: simple flat vector illustration, thick clean outlines, soft pastel colors, plain pure white background, no text. Keep it consistent across scenes.`
+      : presence === 'in_scene'
       ? `- **CHARACTER INCLUSION**: The user has configured a custom narrator character: [${charDetails}].
          Every scene's 'visualPrompt' MUST prominently feature this character reacting to, demonstrating, or narrating the scene content while maintaining strict visual style consistency.
          Describe the character the same way in every visualPrompt (a reference image of the character is supplied to the image model).`
@@ -315,6 +412,7 @@ const analyzeScriptUncached = async (
     - Visual prompt must be in English for image generation models.
     - NO text, words, watermarks, or microphone in visualPrompt.
     ${photoInstruction}
+    ${isExplainer ? EXPLAINER_RULES(photos.length > 0) : ''}
     ${METADATA_INSTRUCTIONS}
     - Output Format: JSON
   `;
@@ -332,6 +430,10 @@ const analyzeScriptUncached = async (
     sceneProps.focusX = { type: Type.NUMBER };
     sceneProps.focusY = { type: Type.NUMBER };
     metadataProps.thumbnailPhotoIndex = { type: Type.INTEGER };
+  }
+  if (isExplainer) {
+    Object.assign(sceneProps, EXPLAINER_SCENE_SCHEMA);
+    Object.assign(metadataProps, EXPLAINER_METADATA_SCHEMA);
   }
 
   const response = await generateContentWithFallback(ai, {
@@ -370,9 +472,10 @@ const analyzeScriptUncached = async (
     photoIndex: validPhotoIndex(item.photoIndex, photos.length),
     focusX: clamp01(item.focusX),
     focusY: clamp01(item.focusY),
+    ...(isExplainer ? explainerFields(item, validPhotoIndex(item.photoIndex, photos.length) !== undefined) : {}),
   }));
 
-  return { metadata: parseMetadata(data, photos.length), scenes };
+  return { metadata: parseMetadata(data, photos.length), scenes: normalizeChapters(scenes, data.chapters) };
 };
 
 /**
@@ -389,8 +492,10 @@ const analyzeImagesUncached = async (
   aspectRatio: string,
   placement: PhotoPlacement = 'auto',
   customCharacterDescription = '',
-  presence: CharacterPresence = 'overlay'
+  presence: CharacterPresence = 'overlay',
+  videoStyle: VideoStyle = 'cinematic'
 ): Promise<ScriptAnalysisResult> => {
+  const isExplainer = videoStyle === 'explainer';
   // Photos can't contain the drawn character, so it always presents from the corner here
   const photoPresence: CharacterPresence = presence === 'none' ? 'none' : 'overlay';
   const ai = getClient();
@@ -425,6 +530,7 @@ const analyzeImagesUncached = async (
     - thumbnailPhotoIndex: the most eye-catching photo for the thumbnail (clear subject, emotion, good light).
     ${NARRATION_RULES(language, isKorean)}
     ${PRESENTER_RULES(characterDetails(character, customCharacterDescription), photoPresence)}
+    ${isExplainer ? EXPLAINER_RULES(true) + '\n    - Every scene here uses a photo, so card.layout is always "image"; write a short headline caption for it.' : ''}
     ${METADATA_INSTRUCTIONS}
   `;
 
@@ -437,6 +543,7 @@ const analyzeImagesUncached = async (
         type: Type.OBJECT,
         properties: {
           ...METADATA_SCHEMA,
+          ...(isExplainer ? EXPLAINER_METADATA_SCHEMA : {}),
           thumbnailPhotoIndex: { type: Type.INTEGER },
           scenes: {
             type: Type.ARRAY,
@@ -450,6 +557,7 @@ const analyzeImagesUncached = async (
                 focusX: { type: Type.NUMBER },
                 focusY: { type: Type.NUMBER },
                 pose: { type: Type.STRING, enum: POSES },
+                ...(isExplainer ? EXPLAINER_SCENE_SCHEMA : {}),
               },
               required: ["imageIndex", "text", "textEn"]
             }
@@ -476,10 +584,11 @@ const analyzeImagesUncached = async (
       focusY: clamp01(item.focusY),
       pose: photoPresence === 'none' ? undefined : validPose(item.pose),
       duration: isShortForm ? 4 : 7,
+      ...(isExplainer ? explainerFields(item, true) : {}),
     };
   });
 
-  return { metadata: parseMetadata(data, images.length), scenes };
+  return { metadata: parseMetadata(data, images.length), scenes: normalizeChapters(scenes, data.chapters) };
 };
 
 const IMAGE_MODELS = ["gemini-3.1-flash-image", "gemini-2.5-flash-image"];
@@ -534,11 +643,21 @@ const POSE_DIRECTIONS: Record<PresenterPose, string> = {
   point: `pointing with one arm toward the side of the frame as if presenting something next to them, engaged expression`,
   surprised: 'surprised expression, eyebrows raised, mouth open, hands up near the face',
   happy: 'big happy smile, giving a thumbs up, energetic',
+  thinking: 'thinking, one hand on the chin, eyes looking up, slightly tilted head',
+  confident: 'confident, both hands on hips, determined look, chest out',
 };
 
-const GREEN_SCREEN = 'Waist-up shot, the whole head and both hands inside the frame, character centered. ' +
+const FRAMING = {
+  waist: 'Waist-up shot, the whole head and both hands inside the frame, character centered. ',
+  full: 'Full body from the top of the head to the shoes, standing, whole character inside the frame with a small margin, character centered. ',
+};
+
+const GREEN_SCREEN = (framing: 'full' | 'waist') => FRAMING[framing] +
   'Background: one flat, perfectly uniform pure chroma-key green (#00FF00) with no gradient, no floor, no shadows and no objects. ' +
   'Do not use green anywhere on the character. No text, no logo, no microphone.';
+
+// SD/chibi characters read best full body; others as a waist-up host
+export const presenterFraming = (character: CharacterProfile): 'full' | 'waist' => character.id === 'chibi' ? 'full' : 'waist';
 
 // Base presenter image for the user's narrator character (on a green screen, keyed out later)
 export const generatePresenterImage = async (
@@ -548,7 +667,7 @@ export const generatePresenterImage = async (
 ): Promise<string> => {
   const parts: any[] = [{
     text: `A YouTube explainer-video host character: ${characterDetails(character, description)}. ` +
-      `Pose: ${POSE_DIRECTIONS.explain}. Clean, appealing character design that reads well at small size. ${GREEN_SCREEN}`
+      `Pose: ${POSE_DIRECTIONS.explain}. Clean, appealing character design that reads well at small size. ${GREEN_SCREEN(presenterFraming(character))}`
   }];
   if (styleRef) {
     parts.push({ text: "Art style reference:" });
@@ -558,14 +677,27 @@ export const generatePresenterImage = async (
 };
 
 // Same character, different pose — the base image is the identity reference
-export const generatePresenterPose = async (base: string, pose: PresenterPose): Promise<string> =>
+export const generatePresenterPose = async (base: string, pose: PresenterPose, framing: 'full' | 'waist' = 'waist'): Promise<string> =>
   generateImage([
     dataUrlToInlineData(base),
     {
       text: `Draw EXACTLY this same character again — identical face, hair, outfit, colors, proportions and art style. ` +
-        `Only change the pose and expression: ${POSE_DIRECTIONS[pose]}. ${GREEN_SCREEN}`
+        `Only change the pose and expression: ${POSE_DIRECTIONS[pose]}. ${GREEN_SCREEN(framing)}`
     },
   ], '3:4');
+
+// Small flat illustration for an explainer card (white background blends into the card)
+export const generateCardIllustration = async (prompt: string, styleRef?: string | null): Promise<string> => {
+  const parts: any[] = [{
+    text: `${prompt}. Simple flat vector illustration, one clear subject centered, thick clean outlines, soft pastel colors, ` +
+      `plain pure white background, generous empty margin, no shadow on the background. Absolutely NO text, letters, numbers or logos.`
+  }];
+  if (styleRef) {
+    parts.push({ text: "Art style reference:" });
+    parts.push(dataUrlToInlineData(styleRef));
+  }
+  return generateImage(parts, '4:3');
+};
 
 export const generateThumbnailImage = async (prompt: string, aspectRatio: string, styleRef?: string | null): Promise<string> => {
   const parts: any[] = [{
