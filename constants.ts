@@ -93,6 +93,15 @@ export const TTS_MODELS = {
   pro: 'gemini-2.5-pro-preview-tts',
 } as const;
 
+// Models that can speak with a replicated ("my voice") voice, tried in order
+export const CUSTOM_VOICE_TTS_MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
+
+// Google's official English consent statement for voice replication (any supported language's exact statement is accepted)
+export const VOICE_CONSENT_STATEMENT = 'I am the owner of this voice and I consent to Google using this voice to create a synthetic voice model.';
+
+// What to read for the voice sample: natural, varied Korean narration (about 20 seconds)
+export const VOICE_SAMPLE_SCRIPT = '요즘 가장 많이 듣는 질문이 있어요. 정말 이렇게 쉽게 영상을 만들 수 있냐는 거죠. 처음엔 저도 반신반의했는데요, 직접 해 보니까 생각보다 훨씬 간단하더라고요. 오늘은 그 과정을 차근차근, 하나씩 보여 드릴게요. 끝까지 보시면 분명 도움이 되실 거예요!';
+
 export const ASPECT_RATIOS = [
   { id: AspectRatio.Shorts, label: 'Shorts (9:16)', width: 360, height: 640 },
   { id: AspectRatio.Landscape, label: 'YouTube (16:9)', width: 640, height: 360 },

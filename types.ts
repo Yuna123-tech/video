@@ -114,6 +114,13 @@ export interface NarrationSettings {
   pronunciationDict: string; // Lines of "word=reading"
 }
 
+// A voice replicated from the user's own recordings (Gemini Voices API, client-held key)
+export interface CustomVoice {
+  key: string; // "voicekey_..." — use as voiceName; keep private, it speaks with the user's voice
+  name: string;
+  createdAt: string;
+}
+
 export interface BgmSettings {
   url: string | null;
   name: string;

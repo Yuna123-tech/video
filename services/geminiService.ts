@@ -2,7 +2,7 @@ import { GoogleGenAI, Type, Modality } from "@google/genai";
 import { CharacterProfile, AspectRatio, ScriptAnalysisResult, NarrationSettings, PhotoPlacement, CharacterPresence, PresenterPose, VideoStyle, SceneCard, CardLayout } from "../types";
 import { dataUrlToInlineData } from "./imageUtils";
 import { CallKind, getBudgetSettings, checkBudget, recordCall, markExhausted, isHardQuotaError, isRateLimitError, BudgetError } from "./budgetService";
-import { NARRATION_STYLES, SPEED_DIRECTIONS, TTS_MODELS } from "../constants";
+import { NARRATION_STYLES, SPEED_DIRECTIONS, TTS_MODELS, CUSTOM_VOICE_TTS_MODELS } from "../constants";
 import { base64ToInt16, parseSampleRate, processSpeech, applyPronunciationDict } from "./audioUtils";
 
 // API key: one the user typed into the app (saved in this browser) wins over the build-time key.
@@ -760,13 +760,37 @@ const buildTtsPrompt = (text: string, settings: NarrationSettings): string => {
   return direction ? `${direction}:\n${text}` : text;
 };
 
+// Create a replicated voice from the user's own sample + spoken consent (both 24 kHz mono 16-bit WAV, base64).
+// store=false: Google returns a key the browser keeps; nothing about the voice is stored on Google's side.
+export const createReplicatedVoice = async (sampleWavBase64: string, consentWavBase64: string, displayName: string): Promise<string> => {
+  const ai = getClient();
+  const voice: any = await stopOnExhaustion('tts', () => guardedCall('tts', () => ai.voices.create({
+    store: false,
+    voice: {
+      type: 'replicated',
+      display_name: displayName,
+      language_code: 'ko-KR',
+      replicated: {
+        source_audio: { data: sampleWavBase64, mime_type: 'audio/wav' },
+        consent_audio: { data: consentWavBase64, mime_type: 'audio/wav' },
+      },
+    },
+  })));
+  const key = voice?.key || voice?.id;
+  if (!key) throw new Error('목소리 키를 받지 못했습니다.');
+  return key;
+};
+
+export const isCustomVoice = (voice: string) => /^voice(key)?_/.test(voice);
+
 async function synthesizeOnce(ai: GoogleGenAI, model: string, prompt: string, voice: string) {
   const response = await guardedCall('tts', () => ai.models.generateContent({
     model,
     contents: [{ parts: [{ text: prompt }] }],
     config: {
       responseModalities: [Modality.AUDIO],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || 'Kore' } } },
+      // Replicated voices are referenced by their key; catalog voices by name
+      speechConfig: { voiceConfig: isCustomVoice(voice) ? { voice } : { prebuiltVoiceConfig: { voiceName: voice || 'Kore' } } },
     },
   }));
   const part = response.candidates?.[0]?.content?.parts?.find(p => p.inlineData?.data);
@@ -804,12 +828,27 @@ export const generateSceneAudio = async (
 
 const synthesizeAudio = async (ai: GoogleGenAI, prompt: string, settings: NarrationSettings, isLastScene: boolean): Promise<SceneAudio> => {
   let result;
-  try {
-    result = await retryWithDelay(() => synthesizeOnce(ai, TTS_MODELS[settings.model], prompt, settings.voiceName), 3, 3000);
-  } catch (err) {
-    if (settings.model === 'flash' || err instanceof BudgetError) throw err;
-    console.warn("Pro TTS failed, falling back to Flash TTS", err);
-    result = await retryWithDelay(() => synthesizeOnce(ai, TTS_MODELS.flash, prompt, settings.voiceName), 3, 3000);
+  if (isCustomVoice(settings.voiceName)) {
+    // "My voice" needs a model that supports replicated voices; try the lighter one if the first isn't available
+    let lastError: any;
+    for (const model of CUSTOM_VOICE_TTS_MODELS) {
+      try {
+        result = await retryWithDelay(() => synthesizeOnce(ai, model, prompt, settings.voiceName), 2, 3000);
+        break;
+      } catch (err) {
+        if (err instanceof BudgetError) throw err;
+        lastError = err;
+      }
+    }
+    if (!result) throw lastError;
+  } else {
+    try {
+      result = await retryWithDelay(() => synthesizeOnce(ai, TTS_MODELS[settings.model], prompt, settings.voiceName), 3, 3000);
+    } catch (err) {
+      if (settings.model === 'flash' || err instanceof BudgetError) throw err;
+      console.warn("Pro TTS failed, falling back to Flash TTS", err);
+      result = await retryWithDelay(() => synthesizeOnce(ai, TTS_MODELS.flash, prompt, settings.voiceName), 3, 3000);
+    }
   }
 
   const processed = processSpeech(base64ToInt16(result.base64), {

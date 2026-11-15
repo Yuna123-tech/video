@@ -1,5 +1,5 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
-import { VideoConfig, Scene, GenerationStatus, AspectRatio, GenerationProgress, VideoMetadata, GenerationMode, SubtitleMode, NarrationSettings, PresenterAsset, PresenterPose, PresenterSettings } from './types';
+import { CustomVoice, VideoConfig, Scene, GenerationStatus, AspectRatio, GenerationProgress, VideoMetadata, GenerationMode, SubtitleMode, NarrationSettings, PresenterAsset, PresenterPose, PresenterSettings } from './types';
 import { CHARACTERS, LANGUAGES, VOICES, ASPECT_RATIOS, NARRATION_STYLES, PAUSE_OPTIONS } from './constants';
 import { analyzeScriptAndBreakdown, analyzeImagesAndCreateScript, generateSceneImage, generateSceneAudio, generateSceneVideo, generateThumbnailImage, generatePresenterImage, generatePresenterPose, generateCardIllustration, presenterFraming } from './services/geminiService';
 import { renderAndDownloadVideo, downloadSrtFile, buildChapterTimestamps } from './services/recorderService';
@@ -9,6 +9,8 @@ import { ThumbnailStudio } from './components/ThumbnailStudio';
 import { PresenterPanel } from './components/PresenterPanel';
 import { ApiUsagePanel } from './components/ApiUsagePanel';
 import { SceneCardEditor } from './components/SceneCardEditor';
+import { VoiceClonePanel } from './components/VoiceClonePanel';
+import { loadCustomVoices, saveCustomVoices } from './services/recordingUtils';
 import { BudgetError, CALL_LABELS, CallKind, getBudgetSettings, remainingCalls, subscribeBudget } from './services/budgetService';
 import { preparePresenterImage, presenterSignature, loadPresenterSettings, savePresenterSettings, flattenImage, POSE_LABELS } from './services/presenterService';
 import { VideoPlayer } from './components/VideoPlayer';
@@ -73,6 +75,11 @@ export default function App() {
   // Voice Preview State
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const [voiceGender, setVoiceGender] = useState<'all' | '여성' | '남성'>('all');
+  const [customVoices, setCustomVoices] = useState<CustomVoice[]>(() => loadCustomVoices<CustomVoice>());
+  const updateCustomVoices = (list: CustomVoice[]) => {
+      setCustomVoices(list);
+      saveCustomVoices(list);
+  };
   const [showAdvancedVoice, setShowAdvancedVoice] = useState(false);
   const bgmInputRef = useRef<HTMLInputElement>(null);
   const sceneAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -966,6 +973,15 @@ export default function App() {
                         ))}
                     </div>
                 </div>
+
+                <VoiceClonePanel
+                    voices={customVoices}
+                    selectedVoice={config.narration.voiceName}
+                    previewingVoiceId={previewingVoiceId}
+                    onSelect={(key) => updateNarration({ voiceName: key })}
+                    onPreview={handlePreviewVoice}
+                    onChange={updateCustomVoices}
+                />
 
                 <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto custom-scrollbar pr-1">
                     {VOICES.filter(v => voiceGender === 'all' || v.gender === voiceGender).map(voice => (
