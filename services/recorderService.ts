@@ -1,6 +1,6 @@
 import { Scene, AspectRatio, BgmSettings } from '../types';
 import { buildTimeline } from './subtitleUtils';
-import { drawFrame, loadAudioBuffer, prepareProject, RenderOptions, sceneIndexAt, syncVideos } from './frameRenderer';
+import { drawFrame, loadAudioBuffer, loadRenderFonts, prepareProject, RenderOptions, sceneIndexAt, syncVideos } from './frameRenderer';
 
 // Helper to format SRT timestamp: 00:00:00,000
 const formatSrtTime = (seconds: number): string => {
@@ -51,15 +51,7 @@ export const downloadSrtFile = (scenes: Scene[], mode: 'dual' | 'en' | 'ko' = 'e
   URL.revokeObjectURL(url);
 };
 
-// Ensure fonts are loaded
-const loadFonts = async () => {
-  if (!document.fonts) return;
-  await Promise.all([
-    document.fonts.load(`700 40px "Noto Sans KR"`),
-    document.fonts.load(`900 40px "Noto Sans KR"`),
-  ]).catch(() => {});
-  await document.fonts.ready;
-};
+const loadFonts = loadRenderFonts;
 
 const pickMimeType = () => {
   const candidates = [

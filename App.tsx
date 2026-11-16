@@ -9,6 +9,10 @@ import { ThumbnailStudio } from './components/ThumbnailStudio';
 import { PresenterPanel } from './components/PresenterPanel';
 import { ApiUsagePanel } from './components/ApiUsagePanel';
 import { SceneCardEditor } from './components/SceneCardEditor';
+import { ReferencePanel } from './components/ReferencePanel';
+import { EXPLAINER_THEMES } from './services/frameRenderer';
+import { exportClaudeCodeBundle } from './services/exportService';
+import type { ReferenceStyle } from './services/geminiService';
 import { VoiceClonePanel } from './components/VoiceClonePanel';
 import { loadCustomVoices, saveCustomVoices } from './services/recordingUtils';
 import { BudgetError, CALL_LABELS, CallKind, getBudgetSettings, remainingCalls, subscribeBudget } from './services/budgetService';
@@ -60,6 +64,8 @@ export default function App() {
     styleReferenceImage: null,
     presenter: loadPresenterSettings(),
     videoStyle: (() => { try { return localStorage.getItem('videoStyle') === 'cinematic' ? 'cinematic' : 'explainer'; } catch { return 'explainer'; } })(),
+    explainerTheme: (() => { try { return localStorage.getItem('explainerTheme') || 'clean'; } catch { return 'clean'; } })(),
+    referenceNotes: (() => { try { return localStorage.getItem('referenceNotes') || ''; } catch { return ''; } })(),
     subtitleMode: 'dual' // Default to dual subtitles for YouTube reach
   });
 
@@ -152,8 +158,28 @@ export default function App() {
   }, [config.presenter]);
 
   useEffect(() => {
-      try { localStorage.setItem('videoStyle', config.videoStyle); } catch { /* storage unavailable */ }
-  }, [config.videoStyle]);
+      try {
+          localStorage.setItem('videoStyle', config.videoStyle);
+          localStorage.setItem('explainerTheme', config.explainerTheme);
+          localStorage.setItem('referenceNotes', config.referenceNotes);
+      } catch { /* storage unavailable */ }
+  }, [config.videoStyle, config.explainerTheme, config.referenceNotes]);
+
+  // Turn a reference-video breakdown into settings; its craft notes steer the next script analysis
+  const applyReferenceStyle = (style: ReferenceStyle) => {
+      const aspect = style.aspect === 'shorts' ? AspectRatio.Shorts : style.aspect === 'square' ? AspectRatio.Square : AspectRatio.Landscape;
+      setConfig(prev => ({
+          ...prev,
+          videoStyle: style.videoStyle,
+          explainerTheme: style.themeId,
+          aspectRatio: aspect,
+          referenceNotes: style.styleNotes,
+          narration: { ...prev.narration, styleId: style.narrationStyleId, speed: style.speed },
+          presenter: { ...prev.presenter, presence: style.presence, position: style.position },
+      }));
+  };
+
+  const [isExporting, setIsExporting] = useState(false);
 
   const isExplainer = config.videoStyle === 'explainer';
 
@@ -399,7 +425,8 @@ export default function App() {
               presence,
               config.presenter.position,
               analysisPhotos,
-              config.videoStyle
+              config.videoStyle,
+              config.referenceNotes
           );
           brokenDownScenes = result.scenes;
           generatedMetadata = result.metadata;
@@ -417,7 +444,8 @@ export default function App() {
               config.photoPlacement,
               config.customCharacterDescription,
               presence,
-              config.videoStyle
+              config.videoStyle,
+              config.referenceNotes
           );
           brokenDownScenes = result.scenes;
           generatedMetadata = result.metadata;
@@ -613,6 +641,24 @@ export default function App() {
       presenter: config.presenter,
       chapters: metadata?.chapters,
       seriesLabel: metadata?.seriesLabel,
+      theme: config.explainerTheme,
+  };
+
+  const handleExportForClaudeCode = async () => {
+      if (!metadata || !scenes.length) return;
+      setIsExporting(true);
+      try {
+          await exportClaudeCodeBundle(scenes, metadata, {
+              aspectRatio: config.aspectRatio,
+              presenter: config.presenter.presence !== 'none' ? config.presenter.asset : null,
+              chapterText: chapterInfo?.text,
+              fileTitle: safeFileTitle(),
+          });
+      } catch (e: any) {
+          alert(`내보내기 실패: ${e.message || e}`);
+      } finally {
+          setIsExporting(false);
+      }
   };
 
   const chapterInfo = metadata ? buildChapterTimestamps(scenes, metadata.chapters, config.aspectRatio) : null;
@@ -781,6 +827,36 @@ export default function App() {
                     ))}
                 </div>
             </div>
+
+            {/* Explainer look */}
+            {isExplainer && (
+                <div>
+                    <label className="block text-sm font-medium text-gray-400 mb-2">카드 테마</label>
+                    <div className="grid grid-cols-4 gap-1.5">
+                        {EXPLAINER_THEMES.map(th => (
+                            <button
+                                key={th.id}
+                                type="button"
+                                onClick={() => setConfig(prev => ({ ...prev, explainerTheme: th.id }))}
+                                className={`rounded-lg border p-1 text-left transition ${config.explainerTheme === th.id ? 'border-primary-500 ring-1 ring-primary-500' : 'border-gray-700 hover:border-gray-500'}`}
+                                title={th.name}
+                            >
+                                <div className="h-8 rounded flex items-center justify-center gap-1" style={{ background: th.bg }}>
+                                    <span className="w-4 h-3 rounded-sm" style={{ background: th.card, border: `1px solid ${th.cardBorder || 'transparent'}` }} />
+                                    <span className="w-2 h-2 rounded-full" style={{ background: th.accent }} />
+                                </div>
+                                <div className="text-[9px] text-gray-400 mt-0.5 truncate">{th.name}</div>
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            <ReferencePanel
+                activeNotes={config.referenceNotes}
+                onApply={applyReferenceStyle}
+                onClear={() => setConfig(prev => ({ ...prev, referenceNotes: '' }))}
+            />
 
             {/* Subtitle Configuration for YouTube */}
             <div>
@@ -1303,6 +1379,16 @@ export default function App() {
                             <Download size={18} /> 영상 다운로드
                         </button>
                     </div>
+                    <div className="w-full max-w-lg -mt-5 flex justify-end">
+                        <button
+                            onClick={handleExportForClaudeCode}
+                            disabled={status !== GenerationStatus.Ready || isExporting}
+                            className="text-[11px] text-gray-400 hover:text-white disabled:opacity-40 flex items-center gap-1"
+                            title="대본·장면 타이밍·음성·그림·자막을 한 폴더(zip)로 내보내 Claude Code의 HyperFrames/Remotion/lemo-opuscar로 이어서 만들 수 있게 합니다"
+                        >
+                            {isExporting ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />} Claude Code용 프로젝트 내보내기 (.zip)
+                        </button>
+                    </div>
 
                     <div className="w-full flex flex-col items-center gap-8">
                         {/* Video Player */}
@@ -1317,6 +1403,7 @@ export default function App() {
                             videoStyle={config.videoStyle}
                             chapters={metadata?.chapters}
                             seriesLabel={metadata?.seriesLabel}
+                            theme={config.explainerTheme}
                         />
 
                         {/* Budget stop notice & resume */}

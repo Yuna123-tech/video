@@ -258,6 +258,11 @@ const EXPLAINER_RULES = (hasPhotos: boolean) => `
       Each scene's 'chapter' is the index of its chapter; chapters must be in order and each must cover at least 2 scenes.
     - seriesLabel (top-level): a tiny topic badge for the top-left corner (≤ 10 chars, e.g. "AI 안경 커닝").`;
 
+// Notes distilled from a reference video the user liked: copy its craft, never its content
+const REFERENCE_RULES = (notes: string) => notes.trim() ? `
+    🎬 REFERENCE STYLE (from a video the user wants to resemble — match HOW it is made, never copy its topic or sentences):
+    ${notes.trim()}` : '';
+
 const EXPLAINER_SCENE_SCHEMA = {
   card: {
     type: Type.OBJECT,
@@ -356,7 +361,8 @@ const analyzeScriptUncached = async (
   presence: CharacterPresence,
   presenterPosition: 'left' | 'right',
   photos: string[] = [], // Downscaled user photos for vision analysis
-  videoStyle: VideoStyle = 'cinematic'
+  videoStyle: VideoStyle = 'cinematic',
+  styleNotes = ''
 ): Promise<ScriptAnalysisResult> => {
   const ai = getClient();
   const isExplainer = videoStyle === 'explainer';
@@ -413,6 +419,7 @@ const analyzeScriptUncached = async (
     - NO text, words, watermarks, or microphone in visualPrompt.
     ${photoInstruction}
     ${isExplainer ? EXPLAINER_RULES(photos.length > 0) : ''}
+    ${REFERENCE_RULES(styleNotes)}
     ${METADATA_INSTRUCTIONS}
     - Output Format: JSON
   `;
@@ -493,7 +500,8 @@ const analyzeImagesUncached = async (
   placement: PhotoPlacement = 'auto',
   customCharacterDescription = '',
   presence: CharacterPresence = 'overlay',
-  videoStyle: VideoStyle = 'cinematic'
+  videoStyle: VideoStyle = 'cinematic',
+  styleNotes = ''
 ): Promise<ScriptAnalysisResult> => {
   const isExplainer = videoStyle === 'explainer';
   // Photos can't contain the drawn character, so it always presents from the corner here
@@ -531,6 +539,7 @@ const analyzeImagesUncached = async (
     ${NARRATION_RULES(language, isKorean)}
     ${PRESENTER_RULES(characterDetails(character, customCharacterDescription), photoPresence)}
     ${isExplainer ? EXPLAINER_RULES(true) + '\n    - Every scene here uses a photo, so card.layout is always "image"; write a short headline caption for it.' : ''}
+    ${REFERENCE_RULES(styleNotes)}
     ${METADATA_INSTRUCTIONS}
   `;
 
@@ -685,6 +694,82 @@ export const generatePresenterPose = async (base: string, pose: PresenterPose, f
         `Only change the pose and expression: ${POSE_DIRECTIONS[pose]}. ${GREEN_SCREEN(framing)}`
     },
   ], '3:4');
+
+export interface ReferenceStyle {
+  summary: string[]; // Korean bullet points: what makes the reference work
+  themeId: string;
+  videoStyle: VideoStyle;
+  aspect: 'shorts' | 'landscape' | 'square';
+  narrationStyleId: string;
+  speed: 'slow' | 'normal' | 'fast';
+  presence: CharacterPresence;
+  position: 'left' | 'right';
+  styleNotes: string; // English notes injected into the script analysis
+}
+
+// Look at sampled frames (+ a slice of the narration) of a reference video and describe its craft
+export const analyzeReferenceVideo = async (
+  frames: string[],
+  audioWavBase64: string | null,
+  stats: { duration: number; cuts: number; avgShot: number; aspect: number },
+  themeIds: string[],
+  narrationStyleIds: string[]
+): Promise<ReferenceStyle> => {
+  const ai = getClient();
+  const prompt = `
+    You are a YouTube video director doing a "reverse-engineering" breakdown of a reference video the user wants to resemble.
+    You get ${frames.length} frames sampled evenly across the first ${Math.round(stats.duration)} seconds${audioWavBase64 ? ' and a slice of its audio' : ''}.
+    Measured by the app: about ${stats.cuts} visual cuts, average shot length ${stats.avgShot.toFixed(1)} s, frame aspect ${stats.aspect.toFixed(2)} (w/h).
+
+    Describe HOW it is made (not its topic): layout, presenter/character use, on-screen text and cards, colors, motion, subtitle style,
+    narration tone and pace, hook, structure/chapters. Then map it onto this app's options:
+    - videoStyle: "explainer" (clean background + presenter + animated cards) or "cinematic" (full-screen images/footage)
+    - themeId (explainer look): one of ${themeIds.join(', ')}
+    - narrationStyleId: one of ${narrationStyleIds.join(', ')}; speed: slow/normal/fast
+    - presence: "overlay" (a character/presenter is on screen), "in_scene", or "none"; position: left/right
+    - aspect: shorts (9:16), landscape (16:9) or square
+    summary: 4-6 short Korean bullet points a beginner understands (what to copy from this video).
+    styleNotes: 4-8 concise English directives for a script writer to reproduce the craft
+      (sentence length, hook pattern, how often the visual changes, card/text usage, tone, how chapters are framed). Never mention the reference's topic.`;
+
+  const parts: any[] = [{ text: prompt }, ...frames.map(f => dataUrlToInlineData(f))];
+  if (audioWavBase64) parts.push({ inlineData: { mimeType: 'audio/wav', data: audioWavBase64 } });
+
+  const response = await generateContentWithFallback(ai, {
+    model: "gemini-3.8-flash",
+    contents: { parts },
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          summary: { type: Type.ARRAY, items: { type: Type.STRING } },
+          themeId: { type: Type.STRING, enum: themeIds },
+          videoStyle: { type: Type.STRING, enum: ['explainer', 'cinematic'] },
+          aspect: { type: Type.STRING, enum: ['shorts', 'landscape', 'square'] },
+          narrationStyleId: { type: Type.STRING, enum: narrationStyleIds },
+          speed: { type: Type.STRING, enum: ['slow', 'normal', 'fast'] },
+          presence: { type: Type.STRING, enum: ['overlay', 'in_scene', 'none'] },
+          position: { type: Type.STRING, enum: ['left', 'right'] },
+          styleNotes: { type: Type.STRING },
+        },
+        required: ['summary', 'themeId', 'videoStyle', 'aspect', 'narrationStyleId', 'speed', 'presence', 'position', 'styleNotes'],
+      },
+    },
+  });
+  const data = parseJson(response.text);
+  return {
+    summary: Array.isArray(data.summary) ? data.summary.map(String).slice(0, 8) : [],
+    themeId: themeIds.includes(data.themeId) ? data.themeId : themeIds[0],
+    videoStyle: data.videoStyle === 'cinematic' ? 'cinematic' : 'explainer',
+    aspect: ['shorts', 'landscape', 'square'].includes(data.aspect) ? data.aspect : 'landscape',
+    narrationStyleId: narrationStyleIds.includes(data.narrationStyleId) ? data.narrationStyleId : 'natural',
+    speed: ['slow', 'normal', 'fast'].includes(data.speed) ? data.speed : 'normal',
+    presence: ['overlay', 'in_scene', 'none'].includes(data.presence) ? data.presence : 'overlay',
+    position: data.position === 'right' ? 'right' : 'left',
+    styleNotes: String(data.styleNotes || '').slice(0, 1500),
+  };
+};
 
 // Small flat illustration for an explainer card (white background blends into the card)
 export const generateCardIllustration = async (prompt: string, styleRef?: string | null): Promise<string> => {

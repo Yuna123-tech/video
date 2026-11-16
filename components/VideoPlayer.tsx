@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Scene, AspectRatio, SubtitleMode, PresenterSettings, VideoStyle } from '../types';
 import { Play, Pause, SkipBack, SkipForward, Subtitles, Loader2 } from 'lucide-react';
-import { drawFrame, frameSize, loadAudioBuffer, prepareProject, RenderProject, sceneIndexAt, syncVideos } from '../services/frameRenderer';
+import { drawFrame, frameSize, loadAudioBuffer, loadRenderFonts, prepareProject, RenderProject, sceneIndexAt, syncVideos } from '../services/frameRenderer';
 
 interface VideoPlayerProps {
   scenes: Scene[];
@@ -14,6 +14,7 @@ interface VideoPlayerProps {
   videoStyle: VideoStyle;
   chapters?: string[];
   seriesLabel?: string;
+  theme?: string;
 }
 
 const formatTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -30,6 +31,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   videoStyle,
   chapters,
   seriesLabel,
+  theme,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -135,13 +137,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     let cancelled = false;
     const id = setTimeout(async () => {
-      if (document.fonts) {
-        await Promise.all([
-          document.fonts.load(`700 40px "Noto Sans KR"`),
-          document.fonts.load(`900 40px "Noto Sans KR"`),
-        ]).catch(() => {});
-      }
-      const project = await prepareProject(scenes, { aspectRatio, subtitleMode, videoStyle, presenter, chapters, seriesLabel }, getCtx());
+      await loadRenderFonts();
+      const project = await prepareProject(scenes, { aspectRatio, subtitleMode, videoStyle, presenter, chapters, seriesLabel, theme }, getCtx());
       if (cancelled) return;
       const wasPlaying = playingRef.current;
       const t = Math.min(currentTime(), project.total);
@@ -154,7 +151,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       draw();
     }, 150);
     return () => { cancelled = true; clearTimeout(id); };
-  }, [scenes, aspectRatio, subtitleMode, videoStyle, presenter, chapters, seriesLabel]);
+  }, [scenes, aspectRatio, subtitleMode, videoStyle, presenter, chapters, seriesLabel, theme]);
 
   // New set of scenes (a new video): back to the start
   const sceneCount = scenes.length;

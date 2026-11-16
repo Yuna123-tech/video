@@ -160,6 +160,8 @@ export interface VideoConfig {
   styleReferenceImage: string | null;
   presenter: PresenterSettings;
   videoStyle: VideoStyle;
+  explainerTheme: string; // Look of explainer videos (see EXPLAINER_THEMES)
+  referenceNotes: string; // Craft notes from an analysed reference video, fed to the script writer
   subtitleMode: SubtitleMode; // 'dual' | 'en' | 'ko' | 'none'
 }
 
