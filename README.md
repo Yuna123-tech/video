@@ -4,6 +4,8 @@
 
 👉 **바로 사용하기: https://yuna123-tech.github.io/video/**
 
+> 📄 다른 계정·새 대화에서 이어서 작업하려면 [docs/HANDOFF.md](docs/HANDOFF.md)부터 읽으세요. 개발 대화 원문은 [docs/conversation-history.md](docs/conversation-history.md)에 있습니다.
+
 ## 사용 방법 (웹사이트)
 1. 위 주소를 크롬(또는 엣지)으로 엽니다.
 2. 왼쪽 맨 위 **"API 키 · 사용량 · 한도"**를 열고 내 Gemini API 키를 넣습니다. (키 발급: https://aistudio.google.com/apikey)
